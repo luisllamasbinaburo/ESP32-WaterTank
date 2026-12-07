@@ -1,0 +1,11 @@
+/tools/simulator/build*/
+/.build*/
+*.log
+*.exe
+*.obj
+*.pdb
+.vs/
+.vscode/
+__vm/
+Debug/
+Release/
