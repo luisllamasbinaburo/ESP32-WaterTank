@@ -197,9 +197,9 @@ void Liquid::step(float gx, float gy, float gz) {
     }
 }
 
-void Liquid::update(float elapsed, float gx, float gy, float gz) {
+int Liquid::update(float elapsed, float gx, float gy, float gz) {
     if (!std::isfinite(elapsed) || elapsed <= 0 || !std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz))
-        return;
+        return 0;
     gx = clamp(gx, -2, 2); gy = clamp(gy, -2, 2); gz = clamp(gz, -2, 2);
     // Drop excess time after a stall: the solver never takes a giant time step.
     const float accepted = std::min(elapsed, Settings::Step * Settings::MaxStepsPerFrame);
@@ -211,6 +211,12 @@ void Liquid::update(float elapsed, float gx, float gy, float gz) {
         step(gx, gy, gz); accumulator_ -= Settings::Step; ++steps;
     }
     accumulator_ = std::max(0.0f, accumulator_);
+    return steps;
+}
+
+int Liquid::snapshot(Point3* out) const {
+    for (int i = 0; i < count_; ++i) out[i] = {particles_[i].x, particles_[i].y, particles_[i].z};
+    return count_;
 }
 
 void Liquid::impulse(float x, float y, float z) {

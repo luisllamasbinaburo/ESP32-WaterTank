@@ -5,6 +5,9 @@
 
 // One particle of liquid. x, y are screen pixels; z is the depth behind the
 // glass, from 0 (front) to the box depth (back).
+// Particle position only: what the renderer needs, copied between cores.
+struct Point3 { float x, y, z; };
+
 struct Particle {
     float x, y, z, vx, vy, vz;
     float oldX, oldY, oldZ;
@@ -19,7 +22,10 @@ public:
     // Drops the liquid as a block from the side opposite to gravity.
     void reset(float gravityY = 1);
     // Gravity in g, screen axes: x right, y down, z into the screen.
-    void update(float elapsed, float gravityX, float gravityY, float gravityZ = 0);
+    // Returns the number of fixed steps taken.
+    int update(float elapsed, float gravityX, float gravityY, float gravityZ = 0);
+    // Copies the particle positions; returns how many.
+    int snapshot(Point3* out) const;
     void impulse(float x, float y, float z = 0);
     int count() const { return count_; }
     int width() const { return width_; }

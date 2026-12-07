@@ -61,6 +61,8 @@ bool WaterView::begin(int width, int height) {
     thickness_ = new (std::nothrow) uint16_t[n];
     tank_ = new (std::nothrow) uint16_t[n];
     if (!depth_ || !scratch_ || !thickness_ || !tank_) return false;
+    std::fill(depth_, depth_ + n, NoDepth);
+    std::fill(thickness_, thickness_ + n, uint16_t(0));
     buildTables();
     buildTank();
     return true;
@@ -125,20 +127,26 @@ void WaterView::buildTank() {
 }
 
 // Every particle is a small sphere. Keep the nearest surface per pixel and add
-// up the water each view ray crosses.
-void WaterView::splat(const Liquid& liquid) {
-    const size_t n = size_t(halfW_) * halfH_;
-    std::fill(depth_, depth_ + n, NoDepth);
-    std::fill(thickness_, thickness_ + n, uint16_t(0));
+// up the water each view ray crosses. Only the area that held water last frame
+// needs clearing; the rest of the buffers is already empty.
+void WaterView::splat(const Point3* points, int count) {
+    for (int y = dirty_.y0; y < dirty_.y1; ++y) {
+        std::fill(depth_ + y * halfW_ + dirty_.x0, depth_ + y * halfW_ + dirty_.x1, NoDepth);
+        std::fill(thickness_ + y * halfW_ + dirty_.x0, thickness_ + y * halfW_ + dirty_.x1, uint16_t(0));
+    }
     const float cx = width_ * 0.5f, cy = height_ * 0.5f;
-    for (int k = 0; k < liquid.count(); ++k) {
-        const auto& p = liquid.particle(k);
+    int bx0 = halfW_, by0 = halfH_, bx1 = 0, by1 = 0;
+    for (int k = 0; k < count; ++k) {
+        const Point3& p = points[k];
         const float s = scaleAt(p.z);
         const float hx = (cx + (p.x - cx) * s) * 0.5f, hy = (cy + (p.y - cy) * s) * 0.5f;
         const float r = SplatRadius * s * 0.5f, r2 = r * r;
         const float toWorld = 2 / s;
         const int x0 = std::max(0, int(hx - r)), x1 = std::min(halfW_ - 1, int(hx + r));
         const int y0 = std::max(0, int(hy - r)), y1 = std::min(halfH_ - 1, int(hy + r));
+        if (x0 > x1 || y0 > y1) continue;
+        bx0 = std::min(bx0, x0); by0 = std::min(by0, y0);
+        bx1 = std::max(bx1, x1 + 1); by1 = std::max(by1, y1 + 1);
         for (int y = y0; y <= y1; ++y) {
             const float dy = y + 0.5f - hy;
             for (int x = x0; x <= x1; ++x) {
@@ -152,6 +160,10 @@ void WaterView::splat(const Liquid& liquid) {
             }
         }
     }
+    if (bx0 >= bx1) { box_ = dirty_ = {0, 0, 0, 0}; return; }
+    // Grow by the blur reach, which spreads the thickness two pixels further.
+    box_ = {std::max(0, bx0 - 2), std::max(0, by0 - 2), std::min(halfW_, bx1 + 2), std::min(halfH_, by1 + 2)};
+    dirty_ = box_;
 }
 
 // Separable blurs. Depth only mixes with similar depths (a bilateral filter),
@@ -159,15 +171,16 @@ void WaterView::splat(const Liquid& liquid) {
 void WaterView::smooth() {
     static constexpr int Weights[5] = {1, 4, 6, 4, 1};
     const int threshold = int(3 * DepthScale);
-    auto depthPass = [&](const uint16_t* in, uint16_t* out, int step, int along, int lines, int lineStep) {
-        for (int l = 0; l < lines; ++l) for (int a = 0; a < along; ++a) {
+    // A pass runs along `along` (from a0 to a1) on every line from l0 to l1.
+    auto depthPass = [&](const uint16_t* in, uint16_t* out, int step, int a0, int a1, int l0, int l1, int lineStep) {
+        for (int l = l0; l < l1; ++l) for (int a = a0; a < a1; ++a) {
             const int i = l * lineStep + a * step;
             const int c = in[i];
             if (c == NoDepth) { out[i] = NoDepth; continue; }
             int sum = 0, weight = 0;
             for (int t = -2; t <= 2; ++t) {
                 const int b = a + t;
-                if (b < 0 || b >= along) continue;
+                if (b < a0 || b >= a1) continue;
                 const int d = in[l * lineStep + b * step];
                 if (d == NoDepth || std::abs(d - c) > threshold) continue;
                 sum += d * Weights[t + 2]; weight += Weights[t + 2];
@@ -175,23 +188,24 @@ void WaterView::smooth() {
             out[i] = uint16_t(sum / weight);
         }
     };
-    auto plainPass = [&](const uint16_t* in, uint16_t* out, int step, int along, int lines, int lineStep) {
-        for (int l = 0; l < lines; ++l) for (int a = 0; a < along; ++a) {
+    auto plainPass = [&](const uint16_t* in, uint16_t* out, int step, int a0, int a1, int l0, int l1, int lineStep) {
+        for (int l = l0; l < l1; ++l) for (int a = a0; a < a1; ++a) {
             int sum = 0, weight = 0;
             for (int t = -2; t <= 2; ++t) {
                 const int b = a + t;
-                if (b < 0 || b >= along) continue;
+                if (b < a0 || b >= a1) continue;
                 sum += in[l * lineStep + b * step] * Weights[t + 2]; weight += Weights[t + 2];
             }
             out[l * lineStep + a * step] = uint16_t(sum / weight);
         }
     };
+    const Box& b = box_;
     for (int round = 0; round < 2; ++round) {
-        depthPass(depth_, scratch_, 1, halfW_, halfH_, halfW_);
-        depthPass(scratch_, depth_, halfW_, halfH_, halfW_, 1);
+        depthPass(depth_, scratch_, 1, b.x0, b.x1, b.y0, b.y1, halfW_);         // rows
+        depthPass(scratch_, depth_, halfW_, b.y0, b.y1, b.x0, b.x1, 1);         // columns
     }
-    plainPass(thickness_, scratch_, 1, halfW_, halfH_, halfW_);
-    plainPass(scratch_, thickness_, halfW_, halfH_, halfW_, 1);
+    plainPass(thickness_, scratch_, 1, b.x0, b.x1, b.y0, b.y1, halfW_);
+    plainPass(scratch_, thickness_, halfW_, b.y0, b.y1, b.x0, b.x1, 1);
 }
 
 void WaterView::shade(int palette, int rowFrom, int rowTo) {
@@ -203,7 +217,7 @@ void WaterView::shade(int palette, int rowFrom, int rowTo) {
     hx *= hl; hy *= hl; hz *= hl;
     const float bend = EdgeBend * DepthScale;
     const bool reflect = effects & Reflection;
-    for (int y = rowFrom; y < rowTo; ++y) for (int x = 0; x < halfW_; ++x) {
+    for (int y = rowFrom; y < rowTo; ++y) for (int x = box_.x0; x < box_.x1; ++x) {
         const int i = y * halfW_ + x;
         const float thick = thickness_[i] / ThicknessScale;
         const uint16_t tank = tank_[i];
@@ -288,19 +302,28 @@ void WaterView::upscale(uint16_t* pixels) {
     }
 }
 
-void WaterView::draw(M5Canvas& canvas, const Liquid& liquid, float elapsed) {
+void WaterView::draw(M5Canvas& canvas, const Point3* points, int count, float elapsed) {
     auto* pixels = static_cast<uint16_t*>(canvas.getBuffer());
     if (!pixels || !depth_ || canvas.width() != width_ || canvas.height() != height_) return;
     if (!std::isfinite(elapsed) || elapsed < 0) elapsed = 0;
     sweep_ = std::min(1.0f, sweep_ + elapsed / 0.7f);
     labelTime_ += elapsed;
 
-    splat(liquid);
+    splat(points, count);
     if (effects & Smoothing) smooth();
+    // Outside the water there is only the tank.
+    for (int y = 0; y < halfH_; ++y) {
+        uint16_t* row = scratch_ + y * halfW_;
+        const uint16_t* tank = tank_ + y * halfW_;
+        if (y < box_.y0 || y >= box_.y1) { std::copy(tank, tank + halfW_, row); continue; }
+        std::copy(tank, tank + box_.x0, row);
+        std::copy(tank + box_.x1, tank + halfW_, row + box_.x1);
+    }
     // The new liquid washes down the screen from the top.
     const int front = sweep_ >= 1 ? halfH_ : std::max(0, std::min(halfH_, int(sweep_ * halfH_)));
-    shade(palette_, 0, front);
-    shade(previous_, front, halfH_);
+    const int split = std::max(box_.y0, std::min(box_.y1, front));
+    shade(palette_, box_.y0, split);
+    shade(previous_, split, box_.y1);
     upscale(pixels);
     if (effects & Labels) drawLabel(canvas);
 }

@@ -161,7 +161,7 @@ int record(const std::string& output) {
     setGravity(1.1f); settle(16);
     std::vector<std::vector<uint32_t>> shots;
     for (int p = 0; p < WaterView::Palettes; ++p) {
-        view.draw(canvas, liquid, 5.0f);   // long step: finish sweep, hide label
+        view.draw(canvas, drops, liquid.snapshot(drops), 5.0f);   // long step: finish sweep, hide label
         canvas.pushSprite(0, 0);
         shots.push_back(compose());
         view.nextPalette();
@@ -185,7 +185,7 @@ int record(const std::string& output) {
     shots.clear();
     for (uint8_t effects : steps) {
         view.effects = effects;
-        view.draw(canvas, liquid, 0.0f);
+        view.draw(canvas, drops, liquid.snapshot(drops), 0.0f);
         canvas.pushSprite(0, 0);
         shots.push_back(screen());
     }

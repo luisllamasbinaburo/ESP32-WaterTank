@@ -33,7 +33,8 @@ public:
     int palette() const { return palette_; }
     static const char* paletteName(int palette);
 
-    void draw(M5Canvas& canvas, const Liquid& liquid, float elapsed);
+    // Draws the water from the particle positions.
+    void draw(M5Canvas& canvas, const Point3* points, int count, float elapsed);
 
 private:
     static constexpr uint16_t NoDepth = 0xFFFF;
@@ -53,7 +54,11 @@ private:
     float labelTime_ = 0, labelLength_ = 1;
     void buildTables();
     void buildTank();
-    void splat(const Liquid& liquid);
+    // Region of the half-resolution buffers that holds water this frame and
+    // that held water last frame; everything else is untouched.
+    struct Box { int x0, y0, x1, y1; };
+    Box box_{0, 0, 0, 0}, dirty_{0, 0, 0, 0};
+    void splat(const Point3* points, int count);
     void smooth();
     void shade(int palette, int rowFrom, int rowTo);
     void upscale(uint16_t* pixels);
